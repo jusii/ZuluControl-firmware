@@ -116,6 +116,11 @@ char ipBuffer[32] = {0};
 static char versionJson[MAX_MSG_SIZE];
 static char currentStatus[MAX_MSG_SIZE];
 
+// A subscribed ZuluSCSI server sends its status every 3 s. After this long
+// without one, the subscription is assumed lost and is sent again.
+#define STATUS_STALE_MS 10000
+static uint32_t g_last_status_ms = 0;
+
 // ── WiFi credentials ──────────────────────────────────────────────────────────
 
 static std::string wifiPass;
@@ -280,6 +285,7 @@ void ProcessSystemStatus(const uint8_t *message, size_t length)
 {
     memset(currentStatus, 0, MAX_MSG_SIZE);
     memcpy(currentStatus, message, length < MAX_MSG_SIZE ? length : MAX_MSG_SIZE - 1);
+    g_last_status_ms = millis();
 }
 
 void ProcessUpdateFilenames(const uint8_t *message, size_t length)
@@ -496,6 +502,7 @@ void ProcessIPAddressAck()
         if (!EnqueueRequest(I2C_CLIENT_SUBSCRIBE_STATUS_JSON)) {
             printf("Failed to add subscribe to output queue.\n");
         }
+        g_last_status_ms = millis();
     }
 }
 
@@ -1075,6 +1082,14 @@ int main() {
             case State::Normal: {
                 last_state = programState;
                 zuluide::i2c::client::ProcessMessages();
+                if (g_device_type == DeviceType::ZuluSCSI && ipAddrState == IPAddressState::Received
+                    && has_elapsed(g_last_status_ms, STATUS_STALE_MS)) {
+                    printf("No status from the server, subscribing again.\n");
+                    if (!zuluide::i2c::client::EnqueueRequest(I2C_CLIENT_SUBSCRIBE_STATUS_JSON)) {
+                        printf("Failed to add subscribe to output queue.\n");
+                    }
+                    g_last_status_ms = millis();
+                }
                 if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
                     programState = State::WIFIDown;
                     LogMessageToServer(ClientMessage::Type::Normal, "WiFi connection down.\n");

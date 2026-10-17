@@ -485,8 +485,18 @@ void ProcessStaticIP(const uint8_t* message, size_t length)
 
 void ProcessIPAddressAck()
 {
+    bool was_sending = (ipAddrState == IPAddressState::Sending);
     ipAddrState = IPAddressState::Received;
     printf("Server received IP Address.\n");
+
+    // The ack ends the server's handshake. A subscribe sent earlier in the
+    // handshake can be lost to a queue reset or a handshake restart, so
+    // subscribe again now that the server is in its running state.
+    if (was_sending && g_device_type == DeviceType::ZuluSCSI) {
+        if (!EnqueueRequest(I2C_CLIENT_SUBSCRIBE_STATUS_JSON)) {
+            printf("Failed to add subscribe to output queue.\n");
+        }
+    }
 }
 
 void ProcessDeviceList(const uint8_t *message, size_t length)

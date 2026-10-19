@@ -70,7 +70,7 @@ public:
    std::string pass = "TestPassword";
    std::string staticIp, netmask, gateway;
    bool rescanSupported = true;     // false: the server before amix/rescan-webui
-   bool redetectSupported = true;   // false: the single probe at boot only
+   bool redetectSupported = true;   // false: stock, the single probe at boot only and no WebUI after a miss
 
    std::vector<Device> devices;
    bool sdReady = true;

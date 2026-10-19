@@ -336,6 +336,7 @@ public:
       snprintf(ipOut, ipOutLength, "192.0.2.10");
       return true;
    }
+   std::string WifiFailureDetail() override { return "no answer; network seen at -50 dBm"; }
    void WifiDisconnect() override { linkUp = false; }
    bool WifiLinkUp() override { return linkUp; }
    void HttpStart() override { httpStarted = true; }
@@ -592,7 +593,7 @@ static void TestWifiLoss() {
    CHECK(b.WaitFor([&] { return b.StatusIsCurrent() && b.controller->GetState() == zc::State::Normal; }, 10000));
    b.platform.failConnect = true;
    b.platform.linkUp = false;
-   CHECK(b.WaitFor([&] { return b.platform.Logged("Failed to reconnect to WiFi, retrying."); }, 5000));
+   CHECK(b.WaitFor([&] { return b.platform.Logged("Failed to reconnect to WiFi, retrying: no answer; network seen at -50 dBm"); }, 5000));
    b.platform.failConnect = false;
    CHECK(b.WaitFor([&] { return b.controller->GetState() == zc::State::Normal && b.platform.linkUp; }, 10000));
    CHECK(b.master.Running());

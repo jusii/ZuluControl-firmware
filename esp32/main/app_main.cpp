@@ -61,6 +61,28 @@ static zc::Controller* s_controller = nullptr;
 static EventGroupHandle_t s_wifi_events = nullptr;
 static esp_netif_t* s_netif = nullptr;
 static SemaphoreHandle_t s_i2c_ready = nullptr;
+static volatile int s_disconnect_reason = 0;  // Of the last STA_DISCONNECTED, 0 = none
+static bool s_wifi_busy = false;              // A connect was issued and has not ended in a disconnect
+
+// The common disconnect reasons, as a hint for the server log
+static const char* reason_hint(int reason) {
+   switch (reason) {
+      case 0: return "no answer";
+      case WIFI_REASON_AUTH_EXPIRE: return "authentication expired";
+      case WIFI_REASON_ASSOC_EXPIRE: return "association expired";
+      case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "handshake timeout, check the password";
+      case WIFI_REASON_HANDSHAKE_TIMEOUT: return "handshake timeout, check the password";
+      case WIFI_REASON_BEACON_TIMEOUT: return "beacon timeout, weak signal";
+      case WIFI_REASON_NO_AP_FOUND: return "network not found";
+      case WIFI_REASON_AUTH_FAIL: return "authentication failed, check the password";
+      case WIFI_REASON_ASSOC_FAIL: return "association failed";
+      case WIFI_REASON_CONNECTION_FAIL: return "connection failed";
+      case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: return "network found, security not supported";
+      case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: return "network found, security below WPA2";
+      case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "network found, signal too weak";
+      default: return "see the reason code";
+   }
+}
 
 // ── Platform ────────────────────────────────────────────────────────────────
 
@@ -94,7 +116,7 @@ public:
       secured_ = pass != nullptr;
       staticIp_ = staticIp;
 
-      esp_wifi_disconnect();
+      StopWifi();
       xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_DISCONNECTED_BIT);
 
       wifi_config_t config = {};
@@ -118,6 +140,8 @@ public:
 
       const EventBits_t wanted = staticIp.set ? WIFI_CONNECTED_BIT : WIFI_GOT_IP_BIT;
       uint32_t start = Millis();
+      s_disconnect_reason = 0;
+      s_wifi_busy = true;
       esp_wifi_connect();
       while (true) {
          uint32_t waited = Millis() - start;
@@ -129,17 +153,23 @@ public:
             return true;
          }
          if (bits & WIFI_DISCONNECTED_BIT) {
+            // The attempt ended; the driver is idle again
             xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
             vTaskDelay(pdMS_TO_TICKS(200));
+            s_wifi_busy = true;
             esp_wifi_connect();
          }
       }
-      esp_wifi_disconnect();
+      StopWifi();
+      failure_ = DescribeFailure(ssid);
+      ESP_LOGW(TAG, "WiFi connect failed: %s", failure_.c_str());
       return false;
    }
 
+   std::string WifiFailureDetail() override { return failure_; }
+
    void WifiDisconnect() override {
-      esp_wifi_disconnect();
+      StopWifi();
       ssid_.clear();
       pass_.clear();
    }
@@ -162,6 +192,50 @@ public:
    static std::string HealthJson();
 
 private:
+   // Ends a connect in progress and waits for its disconnect event, so the
+   // next set_config/connect does not find the driver still connecting.
+   void StopWifi() {
+      if (!s_wifi_busy) {
+         esp_wifi_disconnect();
+         return;
+      }
+      xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
+      esp_wifi_disconnect();
+      xEventGroupWaitBits(s_wifi_events, WIFI_DISCONNECTED_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
+      s_wifi_busy = false;
+   }
+
+   // The disconnect reason and what a scan hears; network names stay out
+   std::string DescribeFailure(const std::string& ssid) {
+      int reason = s_disconnect_reason;
+      char seen[96] = "scan failed";
+      wifi_scan_config_t scan = {};
+      scan.show_hidden = true;
+      if (esp_wifi_scan_start(&scan, true) == ESP_OK) {
+         uint16_t count = 32;
+         static wifi_ap_record_t records[32];
+         if (esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
+            int best = -127, found = -1;
+            for (uint16_t i = 0; i < count; i++) {
+               if (records[i].rssi > best) best = records[i].rssi;
+               if (found < 0 && ssid == (const char*)records[i].ssid) found = i;
+            }
+            if (found >= 0) {
+               snprintf(seen, sizeof(seen), "network seen at %d dBm on channel %d", records[found].rssi,
+                        records[found].primary);
+            } else if (count == 0) {
+               snprintf(seen, sizeof(seen), "no networks heard at all, check the antenna");
+            } else {
+               snprintf(seen, sizeof(seen), "network not seen (%u networks heard, strongest %d dBm)",
+                        (unsigned)count, best);
+            }
+         }
+      }
+      char text[192];
+      snprintf(text, sizeof(text), "reason %d (%s); %s", reason, reason_hint(reason), seen);
+      return text;
+   }
+
    void CurrentIp(char* out, size_t length) {
       esp_netif_ip_info_t info = {};
       esp_netif_get_ip_info(s_netif, &info);
@@ -172,6 +246,7 @@ private:
    std::string pass_;
    bool secured_ = false;
    zc::StaticIp staticIp_;
+   std::string failure_;
 };
 
 static EspPlatform s_platform;
@@ -223,7 +298,7 @@ std::string EspPlatform::HealthJson() {
       if (esp_partition_get_sha256(running, sha) == ESP_OK) hex(sha, sizeof(sha), image_sha);
    }
    char elf_sha[65] = {0};
-   esp_app_get_elf_sha256(elf_sha, sizeof(elf_sha));
+   hex(esp_app_get_description()->app_elf_sha256, 32, elf_sha);
 
    wifi_ap_record_t ap = {};
    bool link = s_platform.WifiLinkUp();
@@ -253,10 +328,13 @@ std::string EspPlatform::HealthJson() {
 
 // ── WiFi ────────────────────────────────────────────────────────────────────
 
-static void wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
+static void wifi_event(void*, esp_event_base_t base, int32_t id, void* data) {
    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
       xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+      const wifi_event_sta_disconnected_t* event = (const wifi_event_sta_disconnected_t*)data;
+      s_disconnect_reason = event->reason;
+      s_wifi_busy = false;
       xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT);
       xEventGroupSetBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {

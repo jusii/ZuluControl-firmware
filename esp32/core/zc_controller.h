@@ -44,6 +44,8 @@ public:
    // matches. pass == nullptr is an open network. Blocks up to timeoutMs.
    virtual bool WifiConnect(const std::string& ssid, const std::string* pass, const StaticIp& staticIp,
                             uint32_t timeoutMs, char* ipOut, size_t ipOutLength) = 0;
+   // Why the last WifiConnect failed, without network names (for the server log)
+   virtual std::string WifiFailureDetail() = 0;
    virtual void WifiDisconnect() = 0;
    virtual bool WifiLinkUp() = 0;
    virtual void HttpStart() = 0;

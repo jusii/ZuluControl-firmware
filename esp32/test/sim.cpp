@@ -468,6 +468,12 @@ void ZuluMaster::Boot(const std::vector<uint8_t>* firmwareFile) {
    firmwareFileRemoved_ = false;
    DetectClient();
    if (firmwareFile && i2cClaimed_) UpgradeFirmware(*firmwareFile);
+   if (!redetectSupported && !i2cClaimed_) {
+      // Stock zuluscsi_setup(): zuluWebUIInit() only after a successful probe
+      state_ = State::Disabled;
+      enabled_ = false;
+      return;
+   }
    if (ssid.empty()) {
       state_ = State::Disabled;
       enabled_ = false;

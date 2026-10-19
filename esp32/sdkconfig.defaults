@@ -1,0 +1,27 @@
+CONFIG_IDF_TARGET="esp32s3"
+
+# Seeed XIAO ESP32-S3: 8 MB flash, console on the native USB
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# A new image runs on probation until it reaches the server and the network
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# The server probes for this board early in its boot: start fast
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_SKIP_VALIDATE_ON_POWER_ON=y
+
+# I2C slave: driver version 2 (clock stretching), interrupt runs during flash writes
+CONFIG_I2C_ENABLE_SLAVE_DRIVER_VERSION_2=y
+CONFIG_I2C_ISR_IRAM_SAFE=y
+
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# Image names arrive URL-encoded in the query
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=1024
+
+CONFIG_LWIP_LOCAL_HOSTNAME="zulucontrol"

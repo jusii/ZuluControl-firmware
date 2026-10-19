@@ -1,0 +1,333 @@
+/**
+ * ZuluControl-firmware ESP32 port
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * https://www.gnu.org/licenses/gpl-3.0.html
+ **/
+
+// ZuluControl on a Seeed XIAO ESP32-S3: the I2C slave on core 1, the
+// controller loop, WiFi and the web server on core 0, as the Pico build
+// splits its two cores.
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "driver/gpio.h"
+#include "esp_app_desc.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "zc_controller.h"
+#include "zc_diag.h"
+#include "zc_http.h"
+#include "zc_i2c_slave.h"
+#include "zc_ota.h"
+
+#ifndef FW_GITHASH
+#define FW_GITHASH ""
+#endif
+#define FW_VERSION __DATE__ " " FW_GITHASH
+
+static const char* TAG = "zc";
+
+// XIAO ESP32-S3 right edge on the Blaster's I2C header: D10 on SCL, D9 on SDA
+static const int I2C_SLAVE_SDA_PIN = 8;   // D9
+static const int I2C_SLAVE_SCL_PIN = 9;   // D10
+static const uint16_t I2C_SLAVE_ADDRESS = 0x45;
+static const gpio_num_t GPIO_USER_LED = GPIO_NUM_21;  // Active low
+
+#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_GOT_IP_BIT BIT1
+#define WIFI_DISCONNECTED_BIT BIT2
+
+static zc::SlaveLink s_link;
+static zc::Controller* s_controller = nullptr;
+static EventGroupHandle_t s_wifi_events = nullptr;
+static esp_netif_t* s_netif = nullptr;
+static SemaphoreHandle_t s_i2c_ready = nullptr;
+
+// ── Platform ────────────────────────────────────────────────────────────────
+
+static void restart_after(uint32_t delay_ms) {
+   ESP_LOGI(TAG, "restarting in %u ms", (unsigned)delay_ms);
+   vTaskDelay(pdMS_TO_TICKS(delay_ms));
+   esp_restart();
+}
+
+class EspPlatform : public zc::ControllerPlatform {
+public:
+   uint32_t Millis() override { return (uint32_t)(esp_timer_get_time() / 1000); }
+   void SleepMs(uint32_t ms) override { vTaskDelay(pdMS_TO_TICKS(ms ? ms : 1)); }
+   void VLog(const char* format, va_list args) override { zc_diag_vlog(format, args); }
+
+   bool WifiConnect(const std::string& ssid, const std::string* pass, const zc::StaticIp& staticIp,
+                    uint32_t timeoutMs, char* ipOut, size_t ipOutLength) override {
+      bool same = ssid == ssid_ && (pass ? std::string(*pass) : std::string()) == pass_ &&
+                  (pass != nullptr) == secured_ && staticIp.set == staticIp_.set &&
+                  (!staticIp.set || (staticIp.ip == staticIp_.ip && staticIp.netmask == staticIp_.netmask &&
+                                     staticIp.gateway == staticIp_.gateway));
+      if (same && WifiLinkUp()) {
+         // A handshake restart (the server rebooted) keeps the association
+         CurrentIp(ipOut, ipOutLength);
+         ESP_LOGI(TAG, "already on the requested network");
+         return true;
+      }
+
+      ssid_ = ssid;
+      pass_ = pass ? *pass : std::string();
+      secured_ = pass != nullptr;
+      staticIp_ = staticIp;
+
+      esp_wifi_disconnect();
+      xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_DISCONNECTED_BIT);
+
+      wifi_config_t config = {};
+      strncpy((char*)config.sta.ssid, ssid.c_str(), sizeof(config.sta.ssid));
+      if (pass) strncpy((char*)config.sta.password, pass->c_str(), sizeof(config.sta.password));
+      config.sta.threshold.authmode = pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+      config.sta.pmf_cfg.capable = true;
+      esp_wifi_set_config(WIFI_IF_STA, &config);
+      memset(&config, 0, sizeof(config));
+
+      if (staticIp.set) {
+         esp_netif_dhcpc_stop(s_netif);
+         esp_netif_ip_info_t info = {};
+         info.ip.addr = staticIp.ip;
+         info.netmask.addr = staticIp.netmask;
+         info.gw.addr = staticIp.gateway;
+         esp_netif_set_ip_info(s_netif, &info);
+      } else {
+         esp_netif_dhcpc_start(s_netif);  // Already running is fine
+      }
+
+      const EventBits_t wanted = staticIp.set ? WIFI_CONNECTED_BIT : WIFI_GOT_IP_BIT;
+      uint32_t start = Millis();
+      esp_wifi_connect();
+      while (true) {
+         uint32_t waited = Millis() - start;
+         if (waited >= timeoutMs) break;
+         EventBits_t bits = xEventGroupWaitBits(s_wifi_events, wanted | WIFI_DISCONNECTED_BIT, pdFALSE, pdFALSE,
+                                                pdMS_TO_TICKS(timeoutMs - waited));
+         if (bits & wanted) {
+            CurrentIp(ipOut, ipOutLength);
+            return true;
+         }
+         if (bits & WIFI_DISCONNECTED_BIT) {
+            xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            esp_wifi_connect();
+         }
+      }
+      esp_wifi_disconnect();
+      return false;
+   }
+
+   void WifiDisconnect() override {
+      esp_wifi_disconnect();
+      ssid_.clear();
+      pass_.clear();
+   }
+
+   bool WifiLinkUp() override {
+      EventBits_t bits = xEventGroupGetBits(s_wifi_events);
+      return staticIp_.set ? (bits & WIFI_CONNECTED_BIT) : (bits & WIFI_GOT_IP_BIT);
+   }
+
+   void HttpStart() override { zc_http_start(s_controller, &restart_after, &HealthJson); }
+
+   void SetLed(bool on) override { gpio_set_level(GPIO_USER_LED, on ? 0 : 1); }
+
+   void MarkFirmwareGood() override { zc_ota_mark_valid(); }
+
+   void Restart(uint32_t delayMs) override { restart_after(delayMs); }
+
+   zc::FirmwareSink* Firmware() override { return zc_ota_i2c_sink(); }
+
+   static std::string HealthJson();
+
+private:
+   void CurrentIp(char* out, size_t length) {
+      esp_netif_ip_info_t info = {};
+      esp_netif_get_ip_info(s_netif, &info);
+      snprintf(out, length, IPSTR, IP2STR(&info.ip));
+   }
+
+   std::string ssid_;
+   std::string pass_;
+   bool secured_ = false;
+   zc::StaticIp staticIp_;
+};
+
+static EspPlatform s_platform;
+
+// ── /health ─────────────────────────────────────────────────────────────────
+
+static const char* reset_reason_name(esp_reset_reason_t reason) {
+   switch (reason) {
+      case ESP_RST_POWERON: return "poweron";
+      case ESP_RST_EXT: return "external";
+      case ESP_RST_SW: return "software";
+      case ESP_RST_PANIC: return "panic";
+      case ESP_RST_INT_WDT: return "interrupt_watchdog";
+      case ESP_RST_TASK_WDT: return "task_watchdog";
+      case ESP_RST_WDT: return "watchdog";
+      case ESP_RST_DEEPSLEEP: return "deepsleep";
+      case ESP_RST_BROWNOUT: return "brownout";
+      case ESP_RST_SDIO: return "sdio";
+      case ESP_RST_USB: return "usb";
+      case ESP_RST_JTAG: return "jtag";
+      default: return "unknown";
+   }
+}
+
+static const char* ota_state_name(const esp_partition_t* partition) {
+   esp_ota_img_states_t state;
+   if (partition == nullptr || esp_ota_get_state_partition(partition, &state) != ESP_OK) return "undefined";
+   switch (state) {
+      case ESP_OTA_IMG_NEW: return "new";
+      case ESP_OTA_IMG_PENDING_VERIFY: return "pending_verify";
+      case ESP_OTA_IMG_VALID: return "valid";
+      case ESP_OTA_IMG_INVALID: return "invalid";
+      case ESP_OTA_IMG_ABORTED: return "aborted";
+      default: return "undefined";
+   }
+}
+
+static void hex(const uint8_t* data, size_t length, char* out) {
+   for (size_t i = 0; i < length; i++) sprintf(out + 2 * i, "%02x", data[i]);
+   out[2 * length] = 0;
+}
+
+std::string EspPlatform::HealthJson() {
+   // The image digest: the SHA-256 appended to the .bin, i.e. its last 32 bytes
+   static char image_sha[65] = {0};
+   const esp_partition_t* running = esp_ota_get_running_partition();
+   if (image_sha[0] == 0 && running) {
+      uint8_t sha[32];
+      if (esp_partition_get_sha256(running, sha) == ESP_OK) hex(sha, sizeof(sha), image_sha);
+   }
+   char elf_sha[65] = {0};
+   esp_app_get_elf_sha256(elf_sha, sizeof(elf_sha));
+
+   wifi_ap_record_t ap = {};
+   bool link = s_platform.WifiLinkUp();
+   char rssi[8] = "null";
+   if (link && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) snprintf(rssi, sizeof(rssi), "%d", ap.rssi);
+
+   zc::LinkStats stats = s_link.Stats();
+   char buffer[1024];
+   snprintf(buffer, sizeof(buffer),
+            "{\"uptimeMs\": %llu, \"resetReason\": \"%s\", \"freeHeap\": %u, \"minFreeHeap\": %u, "
+            "\"wifiLinkUp\": %s, \"rssi\": %s, "
+            "\"firmware\": {\"version\": \"%s\", \"slot\": \"%s\", \"otaState\": \"%s\", "
+            "\"imageSha256\": \"%s\", \"elfSha256\": \"%s\"}, "
+            "%s, "
+            "\"i2c\": {\"messagesReceived\": %lu, \"messagesDropped\": %lu, \"messagesOversize\": %lu, "
+            "\"messagesAbandoned\": %lu, \"packetsSent\": %lu, \"noopsSent\": %lu, \"payloadsTruncated\": %lu}}",
+            (unsigned long long)(esp_timer_get_time() / 1000), reset_reason_name(esp_reset_reason()),
+            (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
+            link ? "true" : "false", rssi, FW_VERSION, running ? running->label : "?", ota_state_name(running),
+            image_sha, elf_sha, s_controller->HealthFields().c_str(),
+            (unsigned long)stats.messagesReceived, (unsigned long)stats.messagesDropped,
+            (unsigned long)stats.messagesOversize, (unsigned long)stats.messagesAbandoned,
+            (unsigned long)stats.packetsSent, (unsigned long)stats.noopsSent,
+            (unsigned long)stats.payloadsTruncated);
+   return buffer;
+}
+
+// ── WiFi ────────────────────────────────────────────────────────────────────
+
+static void wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
+   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+      xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
+   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+      xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT);
+      xEventGroupSetBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
+   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+      xEventGroupSetBits(s_wifi_events, WIFI_GOT_IP_BIT);
+   } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+      xEventGroupClearBits(s_wifi_events, WIFI_GOT_IP_BIT);
+   }
+}
+
+static void wifi_init() {
+   esp_err_t err = nvs_flash_init();  // PHY calibration data only; no credentials are stored
+   if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+      nvs_flash_erase();
+      nvs_flash_init();
+   }
+   ESP_ERROR_CHECK(esp_netif_init());
+   ESP_ERROR_CHECK(esp_event_loop_create_default());
+   s_netif = esp_netif_create_default_wifi_sta();
+   esp_netif_set_hostname(s_netif, "zulucontrol");
+   s_wifi_events = xEventGroupCreate();
+
+   wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+   ESP_ERROR_CHECK(esp_wifi_init(&config));
+   // The credentials come from the server at every boot and stay in RAM
+   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event, nullptr));
+   ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &wifi_event, nullptr));
+   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+   ESP_ERROR_CHECK(esp_wifi_start());
+   esp_wifi_set_ps(WIFI_PS_NONE);  // As the Pico build: no power save, prompt replies
+}
+
+// ── Tasks ───────────────────────────────────────────────────────────────────
+
+static void i2c_init_task(void*) {
+   // The interrupt is taken on the core that installs it
+   esp_err_t err = zc_i2c_slave_start(&s_link, I2C_SLAVE_SDA_PIN, I2C_SLAVE_SCL_PIN, I2C_SLAVE_ADDRESS);
+   if (err != ESP_OK) ESP_LOGE(TAG, "I2C slave did not start");
+   xSemaphoreGive(s_i2c_ready);
+   vTaskDelete(nullptr);
+}
+
+static void controller_task(void*) {
+   s_controller->Start();
+   while (true) {
+      s_controller->Loop();
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+   }
+}
+
+extern "C" void app_main(void) {
+   zc_diag_init();
+
+   // The server probes for this board early in its boot: the slave starts first
+   s_i2c_ready = xSemaphoreCreateBinary();
+   xTaskCreatePinnedToCore(i2c_init_task, "zc_i2c_init", 4096, nullptr, 20, nullptr, 1);
+   xSemaphoreTake(s_i2c_ready, portMAX_DELAY);
+
+   ESP_LOGI(TAG, "ZuluControl %s, I2C API %s", FW_VERSION, I2C_API_VERSION);
+   zc_ota_report();
+
+   gpio_config_t led = {};
+   led.pin_bit_mask = 1ULL << GPIO_USER_LED;
+   led.mode = GPIO_MODE_OUTPUT;
+   gpio_config(&led);
+   gpio_set_level(GPIO_USER_LED, 1);
+
+   wifi_init();
+
+   s_controller = new zc::Controller(s_link, s_platform, FW_VERSION);
+   TaskHandle_t task = nullptr;
+   xTaskCreatePinnedToCore(controller_task, "zc_ctrl", 8192, nullptr, 5, &task, 0);
+   zc_i2c_slave_set_notify(task);
+}

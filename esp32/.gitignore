@@ -1,4 +1,6 @@
 build/
+/build-esp32c3/
 sdkconfig
 sdkconfig.old
-test/zc_test
+/test/zc*_test
+/test/zc*_test.dSYM/

@@ -1,19 +1,27 @@
-# ZuluControl on the Seeed XIAO ESP32-S3
+# ZuluControl on Seeed XIAO ESP32-S3 and ESP32-C3
 
-A port of ZuluControl-firmware to the XIAO ESP32-S3, built with ESP-IDF 5.5. It
-replaces the Pico W next to a ZuluSCSI. It speaks the same I2C protocol as the
-Pico build and serves the same web pages.
+ZuluControl-firmware for the XIAO ESP32-S3 and ESP32-C3 builds with ESP-IDF
+5.5. It replaces the Pico W next to a ZuluSCSI, speaks the same I2C protocol
+and serves the same web pages.
 
 ## Hardware
 
 The ZuluSCSI is the I2C master, and this board is the slave at 0x45 (400 kHz,
-with a 100 kHz fallback). Use three pins on the XIAO's right edge only:
+with a 100 kHz fallback).
 
-| XIAO pad | GPIO | ZuluSCSI Blaster header |
+| ZuluSCSI Blaster header | XIAO ESP32-S3 | XIAO ESP32-C3 |
 |---|---|---|
-| GND | - | J307 (square pad) |
-| D10 | 9 | SCL |
-| D9 | 8 | SDA |
+| GND (J307 square pad) | GND | GND |
+| SCL | D10 (GPIO9) | D10 (GPIO10) |
+| SDA | D9 (GPIO8) | D9 (GPIO9) |
+
+Both boards use the same pads on the XIAO footprint. On the C3, D9 also
+connects to the BOOT button. Keep SDA high when the C3 comes out of reset
+for normal boot. Check shared power-on and a C3-only reset with the ZuluSCSI
+running.
+
+The C3's onboard charge LED has no firmware control. Connect the supplied
+antenna to its U.FL connector for WiFi.
 
 Do not connect the XIAO's 3V3 pad: it is a regulator output. Power the board in
 one of two ways:
@@ -23,21 +31,33 @@ one of two ways:
 
 The 5V pad is USB VBUS itself, so never feed it while USB is also plugged in.
 
-The S3's I2C port 0 is the slave. Port 1 stays free for a display bus.
+Both chips use I2C port 0 as the slave. The S3 has a second port available
+for a display bus.
 
 ## Build
 
-```
+For the default ESP32-S3 target:
+
+```sh
 . $IDF_PATH/export.sh
 cd esp32
 idf.py build uf2-app
 ```
 
-The build produces two files:
+For ESP32-C3, use a separate build directory and configuration:
 
-- `build/zulucontrol.bin`: the application image, for HTTP updates and
+```sh
+IDF_TARGET=esp32c3 idf.py -B build-esp32c3 \
+    -D SDKCONFIG=build-esp32c3/sdkconfig build uf2-app
+```
+
+The XIAO S3 defaults to 8 MB of flash and the XIAO C3 defaults to 4 MB. Both
+use two OTA slots. The build produces two files in its build directory
+(`build/` for S3, `build-esp32c3/` for C3):
+
+- `zulucontrol.bin`: the application image, for HTTP updates and
   `esptool`.
-- `build/uf2-app.bin`: the same image as a UF2 (family ESP32-S3). Copy it to the
+- `uf2-app.bin`: the same image as a UF2 for the selected chip. Copy it to the
   ZuluSCSI's SD card as `zulucontrol.uf2` for an update over I2C.
 
 The web pages come from `../resources` and `../src/index_html.in`, which the
@@ -50,6 +70,9 @@ The first flash goes over USB:
 ```
 idf.py -p /dev/ttyACM0 flash
 ```
+
+For ESP32-C3, add `-B build-esp32c3` to the command. Use the serial port for
+your board.
 
 This writes the bootloader, the partition table, the OTA data and the app.
 After that, there are two ways to update:
@@ -140,8 +163,9 @@ Added for this port:
     callback, in the interrupt. The interrupt path is IRAM-safe, so a flash
     write never stretches the bus.
   - The rest: WiFi, the web server, OTA, and the log buffers.
-  - The slave starts before anything else at boot. It runs on core 1; the
-    controller loop, WiFi and the web server run on core 0.
+  - The slave starts before WiFi at boot. On the S3 its interrupt runs on core
+    1 and the controller loop, WiFi and the web server run on core 0. All run
+    on core 0 on the C3.
 - `test/`: host tests. Run them with `make`.
   - They cover the link and the firmware stream on their own.
   - They also run the whole controller against the ZuluSCSI master's WebUI
@@ -154,7 +178,8 @@ Added for this port:
     - a cold boot together with the server;
     - WiFi loss;
     - firmware pushes, accepted and refused.
-  - `make real` also checks the build's UF2 against its `.bin`.
+  - `make c3` runs the tests with C3 image validation. `make real` and
+    `make real-c3` also check each target's UF2 against its `.bin`.
 
 ## Differences from the Pico build
 
@@ -173,4 +198,5 @@ Added for this port:
   sends. The Pico's one-entry queue dropped all but the first.
 - **Log lines:** the network name is not in the log lines sent to the server
   ("Connecting to secured WiFi network.").
-- **Version JSON:** `/version` adds `"clientPlatform":"esp32s3"`.
+- **Version JSON:** `/version` reports `esp32s3` or `esp32c3` in
+  `clientPlatform`.

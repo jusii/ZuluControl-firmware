@@ -1,4 +1,4 @@
-# ZuluControl-firmware for the Seeed XIAO ESP32-S3 (ESP-IDF 5.5)
+# ZuluControl-firmware for the Seeed XIAO ESP32-S3 and ESP32-C3 (ESP-IDF 5.5)
 #
 #   cd esp32 && idf.py build
 #

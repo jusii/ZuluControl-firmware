@@ -25,16 +25,16 @@ const char* FirmwareStream::Probe(const uint8_t* data, size_t length) {
       if (Le32(data + 4) != ZC_UF2_MAGIC_START1) return "bad UF2 block magic";
       uint32_t flags = Le32(data + 8);
       if (!(flags & ZC_UF2_FLAG_FAMILY_ID)) return "UF2 without a family ID";
-      if (Le32(data + 28) != ZC_UF2_FAMILY_ESP32S3) return "UF2 for another chip family";
+      if (Le32(data + 28) != kUf2Family) return "UF2 for another chip family";
       return nullptr;
    }
    if (length >= 1 && data[0] == ZC_ESP_IMAGE_MAGIC) {
       if (length < 16) return "image header too short";
       uint16_t chip = (uint16_t)(data[12] | (data[13] << 8));
-      if (chip != ZC_ESP_CHIP_ID_ESP32S3) return "image for another ESP chip";
+      if (chip != kEspChipId) return "image for another ESP chip";
       return nullptr;
    }
-   return "neither an ESP32-S3 application image nor its UF2";
+   return "expected an ESP application image or its UF2";
 }
 
 void FirmwareStream::Start(FirmwareSink* sink) {
@@ -82,7 +82,7 @@ bool FirmwareStream::Block(const uint8_t* block) {
    uint32_t blockNo = Le32(block + 20);
    uint32_t numBlocks = Le32(block + 24);
    if (flags & ZC_UF2_FLAG_NOT_MAIN_FLASH) return true;
-   if (!(flags & ZC_UF2_FLAG_FAMILY_ID) || Le32(block + 28) != ZC_UF2_FAMILY_ESP32S3) {
+   if (!(flags & ZC_UF2_FLAG_FAMILY_ID) || Le32(block + 28) != kUf2Family) {
       return Fail("UF2 for another chip family");
    }
    if (payloadSize == 0 || payloadSize > 476) return Fail("bad UF2 payload size");

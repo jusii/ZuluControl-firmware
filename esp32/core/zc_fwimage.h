@@ -10,8 +10,8 @@
  **/
 
 // Firmware update stream. Accepts either a raw ESP application image (the
-// .bin the build writes) or a UF2 wrapping one (`idf.py uf2-app`, family
-// ESP32-S3), fed in pieces of any size, and writes the application bytes in
+// .bin the build writes) or a UF2 wrapping one (`idf.py uf2-app`), fed in
+// pieces of any size. It writes the application bytes in
 // order to a FirmwareSink. The sink is the OTA partition on the board and a
 // buffer in the unit tests. The image's own SHA-256 is checked by the sink
 // when it finishes (esp_ota_end); the stream only checks the container.
@@ -21,7 +21,21 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+
 namespace zc {
+
+#if CONFIG_IDF_TARGET_ESP32C3
+constexpr char kClientPlatform[] = "esp32c3";
+constexpr uint32_t kUf2Family = 0xD42BA06Cu;
+constexpr uint16_t kEspChipId = 0x0005;
+#else
+constexpr char kClientPlatform[] = "esp32s3";
+constexpr uint32_t kUf2Family = 0xC47E5767u;
+constexpr uint16_t kEspChipId = 0x0009;
+#endif
 
 class FirmwareSink {
 public:
@@ -39,9 +53,7 @@ public:
 #define ZC_UF2_MAGIC_END    0x0AB16F30u
 #define ZC_UF2_FLAG_NOT_MAIN_FLASH 0x00000001u
 #define ZC_UF2_FLAG_FAMILY_ID      0x00002000u
-#define ZC_UF2_FAMILY_ESP32S3      0xC47E5767u
 #define ZC_ESP_IMAGE_MAGIC 0xE9
-#define ZC_ESP_CHIP_ID_ESP32S3 0x0009
 
 class FirmwareStream {
 public:

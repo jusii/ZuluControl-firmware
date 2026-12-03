@@ -53,8 +53,8 @@ static std::vector<uint8_t> FakeImage(size_t size, uint32_t seed) {
    std::vector<uint8_t> image(size);
    for (auto& b : image) b = (uint8_t)rng();
    image[0] = ZC_ESP_IMAGE_MAGIC;
-   image[12] = ZC_ESP_CHIP_ID_ESP32S3 & 0xFF;
-   image[13] = ZC_ESP_CHIP_ID_ESP32S3 >> 8;
+   image[12] = zc::kEspChipId & 0xFF;
+   image[13] = zc::kEspChipId >> 8;
    return image;
 }
 
@@ -255,7 +255,7 @@ static void TestFirmwareStream() {
 
    zc::FirmwareStream s;
    s.Start(&sink);
-   CHECK(FeedAll(s, MakeUf2(image, 0x20000, ZC_UF2_FAMILY_ESP32S3), 2));
+   CHECK(FeedAll(s, MakeUf2(image, 0x20000, zc::kUf2Family), 2));
    CHECK(s.Finish());
    CHECK(sink.finished && sink.data == image);
 
@@ -269,13 +269,20 @@ static void TestFirmwareStream() {
    CHECK(!FeedAll(s, rp2040, 4));
    CHECK(sink.aborted && s.Failed());
 
-   auto c3 = image;
-   c3[12] = 0x05;
-   CHECK(zc::FirmwareStream::Probe(c3.data(), 32) != nullptr);
+   auto otherChip = image;
+   otherChip[12] = zc::kEspChipId == 0x05 ? 0x09 : 0x05;
+   CHECK(zc::FirmwareStream::Probe(otherChip.data(), 32) != nullptr);
+   uint32_t otherFamily = zc::kUf2Family == 0xD42BA06Cu ? 0xC47E5767u : 0xD42BA06Cu;
+   auto otherUf2 = MakeUf2(otherChip, 0x20000, otherFamily);
+   CHECK(zc::FirmwareStream::Probe(otherUf2.data(), 512) != nullptr);
    const char text[] = "not an image at all, just some text";
    CHECK(zc::FirmwareStream::Probe((const uint8_t*)text, sizeof(text)) != nullptr);
 
-   auto uf2 = MakeUf2(image, 0x20000, ZC_UF2_FAMILY_ESP32S3);
+   auto uf2 = MakeUf2(image, 0x20000, zc::kUf2Family);
+   auto mixed = uf2;
+   Put32(mixed, 512 + 28, otherFamily);
+   s.Start(&sink);
+   CHECK(!FeedAll(s, mixed, 9));
    auto swapped = uf2;
    std::swap_ranges(swapped.begin() + 512 * 3, swapped.begin() + 512 * 4, swapped.begin() + 512 * 5);
    s.Start(&sink);
@@ -462,6 +469,11 @@ static void TestHandshake(bool merge) {
    CHECK(b.master.Subscribed());
 
    std::string version = b.Get("/version").body;
+#if CONFIG_IDF_TARGET_ESP32C3
+   CHECK(version.find("\"clientPlatform\":\"esp32c3\"") != std::string::npos);
+#else
+   CHECK(version.find("\"clientPlatform\":\"esp32s3\"") != std::string::npos);
+#endif
    CHECK(version.find("\"serverAPIVersion\":\"5.0.0 ZuluSCSI\"") != std::string::npos);
    CHECK(version.find("\"deviceType\":\"ZuluSCSI\"") != std::string::npos);
    CHECK(version.find("message") == std::string::npos);
@@ -648,7 +660,7 @@ int main(int argc, char** argv) {
    TestWifiLoss();
    {
       auto image = FakeImage(200000, 11);
-      TestI2cUpgrade(image, MakeUf2(image, 0x20000, ZC_UF2_FAMILY_ESP32S3), "test image UF2");
+      TestI2cUpgrade(image, MakeUf2(image, 0x20000, zc::kUf2Family), "test image UF2");
    }
    TestI2cUpgradeRefused();
 
@@ -662,6 +674,7 @@ int main(int argc, char** argv) {
       s.Start(&sink);
       CHECK(FeedAll(s, uf2, 12) && s.Finish());
       CHECK(sink.data == bin);
+      CHECK(zc::FirmwareStream::Probe(bin.data(), bin.size()) == nullptr);
       TestI2cUpgrade(bin, uf2, "the build's UF2");
    }
 

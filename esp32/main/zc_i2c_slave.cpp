@@ -66,7 +66,7 @@ esp_err_t zc_i2c_slave_start(zc::SlaveLink* link, int sda, int scl, uint16_t add
    s_link->Init(&on_message, nullptr);
 
    i2c_slave_config_t config = {};
-   config.i2c_port = I2C_NUM_0;  // I2C_NUM_1 stays free for a display bus
+   config.i2c_port = I2C_NUM_0;
    config.sda_io_num = (gpio_num_t)sda;
    config.scl_io_num = (gpio_num_t)scl;
    config.clk_source = I2C_CLK_SRC_DEFAULT;

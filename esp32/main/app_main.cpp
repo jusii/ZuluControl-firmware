@@ -9,9 +9,7 @@
  * https://www.gnu.org/licenses/gpl-3.0.html
  **/
 
-// ZuluControl on a Seeed XIAO ESP32-S3: the I2C slave on core 1, the
-// controller loop, WiFi and the web server on core 0, as the Pico build
-// splits its two cores.
+// ZuluControl on a Seeed XIAO ESP32-S3 or ESP32-C3.
 
 #include <cstdio>
 #include <cstring>
@@ -46,11 +44,15 @@
 
 static const char* TAG = "zc";
 
-// XIAO ESP32-S3 right edge on the Blaster's I2C header: D10 on SCL, D9 on SDA
+#if CONFIG_IDF_TARGET_ESP32C3
+static const int I2C_SLAVE_SDA_PIN = 9;   // D9, also the BOOT strapping pin
+static const int I2C_SLAVE_SCL_PIN = 10;  // D10
+#else
 static const int I2C_SLAVE_SDA_PIN = 8;   // D9
 static const int I2C_SLAVE_SCL_PIN = 9;   // D10
-static const uint16_t I2C_SLAVE_ADDRESS = 0x45;
 static const gpio_num_t GPIO_USER_LED = GPIO_NUM_21;  // Active low
+#endif
+static const uint16_t I2C_SLAVE_ADDRESS = 0x45;
 
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_GOT_IP_BIT BIT1
@@ -60,7 +62,9 @@ static zc::SlaveLink s_link;
 static zc::Controller* s_controller = nullptr;
 static EventGroupHandle_t s_wifi_events = nullptr;
 static esp_netif_t* s_netif = nullptr;
+#if !CONFIG_FREERTOS_UNICORE
 static SemaphoreHandle_t s_i2c_ready = nullptr;
+#endif
 static volatile int s_disconnect_reason = 0;  // Of the last STA_DISCONNECTED, 0 = none
 static bool s_wifi_busy = false;              // A connect was issued and has not ended in a disconnect
 
@@ -181,7 +185,11 @@ public:
 
    void HttpStart() override { zc_http_start(s_controller, &restart_after, &HealthJson); }
 
-   void SetLed(bool on) override { gpio_set_level(GPIO_USER_LED, on ? 0 : 1); }
+   void SetLed(bool on) override {
+#if !CONFIG_IDF_TARGET_ESP32C3
+      gpio_set_level(GPIO_USER_LED, on ? 0 : 1);
+#endif
+   }
 
    void MarkFirmwareGood() override { zc_ota_mark_valid(); }
 
@@ -369,13 +377,19 @@ static void wifi_init() {
 
 // ── Tasks ───────────────────────────────────────────────────────────────────
 
-static void i2c_init_task(void*) {
-   // The interrupt is taken on the core that installs it
+static void i2c_init() {
    esp_err_t err = zc_i2c_slave_start(&s_link, I2C_SLAVE_SDA_PIN, I2C_SLAVE_SCL_PIN, I2C_SLAVE_ADDRESS);
    if (err != ESP_OK) ESP_LOGE(TAG, "I2C slave did not start");
+}
+
+#if !CONFIG_FREERTOS_UNICORE
+static void i2c_init_task(void*) {
+   // The interrupt is taken on the core that installs it
+   i2c_init();
    xSemaphoreGive(s_i2c_ready);
    vTaskDelete(nullptr);
 }
+#endif
 
 static void controller_task(void*) {
    s_controller->Start();
@@ -389,18 +403,24 @@ extern "C" void app_main(void) {
    zc_diag_init();
 
    // The server probes for this board early in its boot: the slave starts first
+#if CONFIG_FREERTOS_UNICORE
+   i2c_init();
+#else
    s_i2c_ready = xSemaphoreCreateBinary();
    xTaskCreatePinnedToCore(i2c_init_task, "zc_i2c_init", 4096, nullptr, 20, nullptr, 1);
    xSemaphoreTake(s_i2c_ready, portMAX_DELAY);
+#endif
 
    ESP_LOGI(TAG, "ZuluControl %s, I2C API %s", FW_VERSION, I2C_API_VERSION);
    zc_ota_report();
 
+#if !CONFIG_IDF_TARGET_ESP32C3
    gpio_config_t led = {};
    led.pin_bit_mask = 1ULL << GPIO_USER_LED;
    led.mode = GPIO_MODE_OUTPUT;
    gpio_config(&led);
    gpio_set_level(GPIO_USER_LED, 1);
+#endif
 
    wifi_init();
 

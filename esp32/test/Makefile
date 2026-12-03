@@ -11,13 +11,21 @@ SRCS = test_main.cpp sim.cpp ../core/zc_link.cpp ../core/zc_controller.cpp ../co
 all: zc_test
 	./zc_test
 
-zc_test: $(SRCS) $(wildcard ../core/*.h) sim.h
-	$(CXX) $(CXXFLAGS) -o $@ $(SRCS)
+zc_test zc_c3_test: $(SRCS) $(wildcard ../core/*.h) sim.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(SRCS)
+
+zc_c3_test: CPPFLAGS += -DCONFIG_IDF_TARGET_ESP32C3=1
+
+c3: zc_c3_test
+	./zc_c3_test
 
 real: zc_test
 	./zc_test --uf2 ../build/uf2-app.bin --bin ../build/zulucontrol.bin
 
-clean:
-	rm -f zc_test
+real-c3: zc_c3_test
+	./zc_c3_test --uf2 ../build-esp32c3/uf2-app.bin --bin ../build-esp32c3/zulucontrol.bin
 
-.PHONY: all real clean
+clean:
+	rm -f zc_test zc_c3_test
+
+.PHONY: all c3 real real-c3 clean

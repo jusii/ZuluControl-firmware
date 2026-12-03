@@ -179,7 +179,9 @@ void Controller::ProcessServerAPIVersion(const uint8_t* message, size_t length) 
    json += ", \"clientFWVersion\":\"";
    json += fwVersion_;
    json += "\"";
-   json += ", \"clientPlatform\":\"esp32s3\"";
+   json += ", \"clientPlatform\":\"";
+   json += kClientPlatform;
+   json += "\"";
 
    bool matchingMajorVersion = false;
    unsigned long clientMajorVersion = strtoul(I2C_API_VERSION, nullptr, 10);

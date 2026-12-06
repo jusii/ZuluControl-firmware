@@ -9,7 +9,7 @@
  * https://www.gnu.org/licenses/gpl-3.0.html
  **/
 
-// ZuluControl on a Seeed XIAO ESP32-S3 or ESP32-C3.
+// ZuluControl on a Seeed XIAO ESP32-S3, XIAO ESP32-C3 or ESP32-C3 SuperMini.
 
 #include <cstdio>
 #include <cstring>
@@ -44,7 +44,10 @@
 
 static const char* TAG = "zc";
 
-#if CONFIG_IDF_TARGET_ESP32C3
+#if CONFIG_ZC_ESP32C3_SUPERMINI
+static const int I2C_SLAVE_SDA_PIN = 3;
+static const int I2C_SLAVE_SCL_PIN = 4;
+#elif CONFIG_IDF_TARGET_ESP32C3
 static const int I2C_SLAVE_SDA_PIN = 9;   // D9, also the BOOT strapping pin
 static const int I2C_SLAVE_SCL_PIN = 10;  // D10
 #else

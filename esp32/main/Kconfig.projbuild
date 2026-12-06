@@ -1,0 +1,9 @@
+menu "ZuluControl"
+
+config ZC_ESP32C3_SUPERMINI
+    bool "ESP32-C3 SuperMini I2C pin mapping"
+    depends on IDF_TARGET_ESP32C3
+    help
+        Use GPIO3 for SDA and GPIO4 for SCL on the SuperMini footprint.
+
+endmenu

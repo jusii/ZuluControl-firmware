@@ -1,26 +1,26 @@
-# ZuluControl on Seeed XIAO ESP32-S3 and ESP32-C3
+# ZuluControl on Seeed XIAO ESP32-S3, XIAO ESP32-C3, and ESP32-C3 SuperMini
 
-ZuluControl-firmware for the XIAO ESP32-S3 and ESP32-C3 builds with ESP-IDF
-5.5. It replaces the Pico W next to a ZuluSCSI, speaks the same I2C protocol
-and serves the same web pages.
+ZuluControl-firmware for the XIAO ESP32-S3, XIAO ESP32-C3 and ESP32-C3 SuperMini
+builds with ESP-IDF 5.5. It replaces the Pico W next to a ZuluSCSI, speaks the
+same I2C protocol and serves the same web pages.
 
 ## Hardware
 
 The ZuluSCSI is the I2C master, and this board is the slave at 0x45 (400 kHz,
 with a 100 kHz fallback).
 
-| ZuluSCSI Blaster header | XIAO ESP32-S3 | XIAO ESP32-C3 |
-|---|---|---|
-| GND (J307 square pad) | GND | GND |
-| SCL | D10 (GPIO9) | D10 (GPIO10) |
-| SDA | D9 (GPIO8) | D9 (GPIO9) |
+| ZuluSCSI Blaster header | XIAO ESP32-S3 | XIAO ESP32-C3 | ESP32-C3 SuperMini |
+|---|---|---|---|
+| GND (J307 square pad) | GND | GND | GND |
+| SCL | D10 (GPIO9) | D10 (GPIO10) | GPIO4 |
+| SDA | D9 (GPIO8) | D9 (GPIO9) | GPIO3 |
 
-Both boards use the same pads on the XIAO footprint. On the C3, D9 also
+Both XIAO boards use the same pads on the XIAO footprint. On the XIAO C3, D9 also
 connects to the BOOT button. Keep SDA high when the C3 comes out of reset
 for normal boot. Check shared power-on and a C3-only reset with the ZuluSCSI
 running.
 
-The C3's onboard charge LED has no firmware control. Connect the supplied
+The XIAO C3's onboard charge LED has no firmware control. Connect the supplied
 antenna to its U.FL connector for WiFi.
 
 Do not connect the XIAO's 3V3 pad: it is a regulator output. Power the board in
@@ -44,16 +44,24 @@ cd esp32
 idf.py build uf2-app
 ```
 
-For ESP32-C3, use a separate build directory and configuration:
+For XIAO ESP32-C3, use a separate build directory and configuration:
 
 ```sh
 IDF_TARGET=esp32c3 idf.py -B build-esp32c3 \
     -D SDKCONFIG=build-esp32c3/sdkconfig build uf2-app
 ```
 
-The XIAO S3 defaults to 8 MB of flash and the XIAO C3 defaults to 4 MB. Both
-use two OTA slots. The build produces two files in its build directory
-(`build/` for S3, `build-esp32c3/` for C3):
+For ESP32-C3 SuperMini, add the SuperMini defaults in a separate directory:
+
+```sh
+IDF_TARGET=esp32c3 idf.py -B build-esp32c3/supermini-profile \
+    -D SDKCONFIG=build-esp32c3/supermini-profile/sdkconfig \
+    -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.supermini' \
+    build uf2-app
+```
+
+The XIAO S3 defaults to 8 MB of flash and both C3 builds default to 4 MB. All
+use two OTA slots. The build produces two files in its build directory:
 
 - `zulucontrol.bin`: the application image, for HTTP updates and
   `esptool`.
@@ -71,8 +79,8 @@ The first flash goes over USB:
 idf.py -p /dev/ttyACM0 flash
 ```
 
-For ESP32-C3, add `-B build-esp32c3` to the command. Use the serial port for
-your board.
+For ESP32-C3, add `-B` with the build directory for your board. Use the
+matching image for updates because both C3 variants share the same UF2 family.
 
 This writes the bootloader, the partition table, the OTA data and the app.
 After that, there are two ways to update:

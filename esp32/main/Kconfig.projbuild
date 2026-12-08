@@ -6,4 +6,12 @@ config ZC_ESP32C3_SUPERMINI
     help
         Use GPIO3 for SDA and GPIO4 for SCL on the SuperMini footprint.
 
+config ZC_WIFI_POWER_SAVE
+    bool "Wi-Fi modem sleep"
+    default y
+    help
+        Let the radio sleep between beacons. This lowers the average
+        current; replies to web requests can take a little longer.
+        Disable it for the most prompt replies.
+
 endmenu

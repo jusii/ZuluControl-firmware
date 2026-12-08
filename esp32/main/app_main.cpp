@@ -397,6 +397,9 @@ static void wifi_init() {
    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &wifi_event, nullptr));
    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
    ESP_ERROR_CHECK(esp_wifi_start());
+#if !CONFIG_ZC_WIFI_POWER_SAVE
+   esp_wifi_set_ps(WIFI_PS_NONE);  // As the Pico build: no power save, prompt replies
+#endif
 }
 
 // ── Tasks ───────────────────────────────────────────────────────────────────

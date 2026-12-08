@@ -71,6 +71,11 @@ use two OTA slots. The build produces two files in its build directory:
 The web pages come from `../resources` and `../src/index_html.in`, which the
 Pico build also uses. The ESP build reads them and leaves them untouched.
 
+Wi-Fi modem sleep is on by default, which lowers the average current. For the
+most prompt replies turn it off: `idf.py menuconfig`, then ZuluControl, then
+"Wi-Fi modem sleep" (`CONFIG_ZC_WIFI_POWER_SAVE`). With `-B` builds, pass the
+same `-B` and `-D SDKCONFIG=...` options to `menuconfig`.
+
 ## Flashing and updates
 
 The first flash goes over USB:

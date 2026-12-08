@@ -197,9 +197,10 @@ Added for this port:
 - **Credentials arriving late:** a WiFi SSID or password that arrives after WiFi
   is up is ignored. On the Pico such a late reply to a fetch sent the board
   back into the handshake, where it waited for a WIFI_CONNECT that never came.
-- **Lost WiFi:** a lost connection is retried every 5 s while the server stays
-  past its handshake. The Pico instead asked the server for credentials it
-  would not send again.
+- **WiFi retries:** the ESP32 retries an initial or lost connection after 5 s
+  using the credentials from ZuluSCSI. Each attempt gives association up to
+  20 s, then DHCP up to 15 s. WPA3 SAE supports both password element
+  derivation methods.
 - **Server reboot:** when the server reboots and sends the same network again,
   the board keeps its WiFi association instead of reconnecting.
 - **Image iteration:** the `/nextImage` iteration holds every image the server

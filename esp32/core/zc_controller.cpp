@@ -656,17 +656,12 @@ void Controller::StateWifiDown(std::unique_lock<std::recursive_mutex>& lock) {
                                           WIFI_CONNECT_TIMEOUT_MS, ip, sizeof(ip));
    lock.lock();
 
-   std::string detail = connected ? std::string() : platform_.WifiFailureDetail();
-   if (!connected && wasConnected_) {
-      LogMessageToServer(LogType::Normal, "Failed to reconnect to WiFi, retrying: %s", detail.c_str());
+   if (!connected) {
+      const std::string detail = platform_.WifiFailureDetail();
+      LogMessageToServer(LogType::Normal, "Failed to %s to WiFi, retrying: %s",
+                         wasConnected_ ? "reconnect" : "connect", detail.c_str());
       wifiRetryPending_ = true;
       wifiRetryStart_ = platform_.Millis();
-      return;
-   }
-   if (!connected) {
-      Reset();
-      LogMessageToServer(LogType::Normal, "Failed to connect to WiFi: %s", detail.c_str());
-      programState_ = State::WaitingForSSID;
       return;
    }
 

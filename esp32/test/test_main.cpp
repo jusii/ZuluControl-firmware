@@ -463,7 +463,7 @@ static void TestHandshake(bool merge) {
    CHECK(b.WaitFor([&] { return b.StatusIsCurrent(); }, 5000));
    printf("  /status populated %u ms after the server's boot\n", sim::Now() - t0);
    CHECK(b.master.StatusJson().size() > 253);
-   CHECK(b.platform.httpStarted && b.platform.firmwareGood);
+   CHECK(b.WaitFor([&] { return b.platform.httpStarted && b.platform.firmwareGood; }, 1000));
    CHECK(b.platform.lastSsid == "TestNetwork" && b.platform.lastPass == "TestPassword" && !b.platform.lastOpen);
    CHECK(b.master.lastIp == "192.0.2.10");
    CHECK(b.master.Subscribed());
@@ -598,6 +598,18 @@ static void TestColdBoot() {
    }
 }
 
+static void TestInitialWifiRetry() {
+   printf("controller: initial WiFi failure and retry\n");
+   Bench b;
+   b.platform.failConnect = true;
+   b.Start();
+   CHECK(b.WaitFor([&] { return b.platform.Logged("Failed to connect to WiFi, retrying"); }, 5000));
+   CHECK(b.platform.connects == 1 && !b.platform.httpStarted);
+   b.platform.failConnect = false;
+   CHECK(b.WaitFor([&] { return b.master.Running() && b.StatusIsCurrent(); }, 10000));
+   CHECK(b.platform.connects == 2 && b.platform.httpStarted);
+}
+
 static void TestWifiLoss() {
    printf("controller: WiFi lost and back\n");
    Bench b;
@@ -657,6 +669,7 @@ int main(int argc, char** argv) {
    TestRescan();
    TestServerReboot();
    TestColdBoot();
+   TestInitialWifiRetry();
    TestWifiLoss();
    {
       auto image = FakeImage(200000, 11);

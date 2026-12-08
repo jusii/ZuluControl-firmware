@@ -190,8 +190,7 @@ private:
    std::string serverAPIVersion_;
 
    bool httpInitialized_ = false;
-   // After a connection is lost, the reconnect is retried in place: the
-   // server is past its handshake and would not send the credentials again.
+   // Retry with the current credentials until the server restarts the handshake.
    bool wasConnected_ = false;
    bool wifiRetryPending_ = false;
    uint32_t wifiRetryStart_ = 0;

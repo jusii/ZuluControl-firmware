@@ -11,6 +11,7 @@
 
 // ZuluControl on a Seeed XIAO ESP32-S3, XIAO ESP32-C3 or ESP32-C3 SuperMini.
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -60,6 +61,7 @@ static const uint16_t I2C_SLAVE_ADDRESS = 0x45;
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_GOT_IP_BIT BIT1
 #define WIFI_DISCONNECTED_BIT BIT2
+static constexpr uint32_t DHCP_TIMEOUT_MS = 15000;
 
 static zc::SlaveLink s_link;
 static zc::Controller* s_controller = nullptr;
@@ -68,14 +70,14 @@ static esp_netif_t* s_netif = nullptr;
 #if !CONFIG_FREERTOS_UNICORE
 static SemaphoreHandle_t s_i2c_ready = nullptr;
 #endif
-static volatile int s_disconnect_reason = 0;  // Of the last STA_DISCONNECTED, 0 = none
-static bool s_wifi_busy = false;              // A connect was issued and has not ended in a disconnect
+static std::atomic<int> s_disconnect_reason{0};  // Last STA_DISCONNECTED reason
+static std::atomic<bool> s_wifi_busy{false};      // Connecting or associated
 
 // The common disconnect reasons, as a hint for the server log
 static const char* reason_hint(int reason) {
    switch (reason) {
       case 0: return "no answer";
-      case WIFI_REASON_AUTH_EXPIRE: return "authentication expired";
+      case WIFI_REASON_AUTH_EXPIRE: return "authentication timed out";
       case WIFI_REASON_ASSOC_EXPIRE: return "association expired";
       case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "handshake timeout, check the password";
       case WIFI_REASON_HANDSHAKE_TIMEOUT: return "handshake timeout, check the password";
@@ -130,9 +132,10 @@ public:
       strncpy((char*)config.sta.ssid, ssid.c_str(), sizeof(config.sta.ssid));
       if (pass) strncpy((char*)config.sta.password, pass->c_str(), sizeof(config.sta.password));
       config.sta.threshold.authmode = pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-      config.sta.pmf_cfg.capable = true;
-      esp_wifi_set_config(WIFI_IF_STA, &config);
+      config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+      esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
       memset(&config, 0, sizeof(config));
+      if (err != ESP_OK) return WifiApiFailed("esp_wifi_set_config", err);
 
       if (staticIp.set) {
          esp_netif_dhcpc_stop(s_netif);
@@ -145,30 +148,42 @@ public:
          esp_netif_dhcpc_start(s_netif);  // Already running is fine
       }
 
-      const EventBits_t wanted = staticIp.set ? WIFI_CONNECTED_BIT : WIFI_GOT_IP_BIT;
-      uint32_t start = Millis();
+      const uint32_t start = Millis();
       s_disconnect_reason = 0;
-      s_wifi_busy = true;
-      esp_wifi_connect();
-      while (true) {
-         uint32_t waited = Millis() - start;
-         if (waited >= timeoutMs) break;
-         EventBits_t bits = xEventGroupWaitBits(s_wifi_events, wanted | WIFI_DISCONNECTED_BIT, pdFALSE, pdFALSE,
-                                                pdMS_TO_TICKS(timeoutMs - waited));
-         if (bits & wanted) {
-            CurrentIp(ipOut, ipOutLength);
-            return true;
+      bool associated = false;
+      // Give association retries their own budget before waiting for DHCP.
+      for (uint32_t elapsed = 0; elapsed < timeoutMs; elapsed = Millis() - start) {
+         xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
+         s_wifi_busy = true;
+         err = esp_wifi_connect();
+         if (err != ESP_OK) {
+            s_wifi_busy = false;
+            return WifiApiFailed("esp_wifi_connect", err);
          }
-         if (bits & WIFI_DISCONNECTED_BIT) {
-            // The attempt ended; the driver is idle again
-            xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
-            vTaskDelay(pdMS_TO_TICKS(200));
-            s_wifi_busy = true;
-            esp_wifi_connect();
+         EventBits_t bits = xEventGroupWaitBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT,
+                                               pdFALSE, pdFALSE, pdMS_TO_TICKS(timeoutMs - elapsed));
+         if (bits & WIFI_CONNECTED_BIT) {
+            associated = true;
+            break;
          }
+         if (!(bits & WIFI_DISCONNECTED_BIT)) break;
+         vTaskDelay(pdMS_TO_TICKS(200));
       }
+
+      EventBits_t dhcpResult = 0;
+      if (associated && !staticIp.set) {
+         dhcpResult = xEventGroupWaitBits(s_wifi_events, WIFI_GOT_IP_BIT | WIFI_DISCONNECTED_BIT,
+                                         pdFALSE, pdFALSE, pdMS_TO_TICKS(DHCP_TIMEOUT_MS));
+      }
+      if (associated && (staticIp.set || (dhcpResult & WIFI_GOT_IP_BIT))) {
+         CurrentIp(ipOut, ipOutLength);
+         return true;
+      }
+      // An explicit disconnect can overwrite the failure reported by the driver.
+      const int reason = s_disconnect_reason;
+      const bool dhcpTimedOut = associated && !(dhcpResult & WIFI_DISCONNECTED_BIT);
       StopWifi();
-      failure_ = DescribeFailure(ssid);
+      failure_ = DescribeFailure(ssid, reason, dhcpTimedOut);
       ESP_LOGW(TAG, "WiFi connect failed: %s", failure_.c_str());
       return false;
    }
@@ -203,22 +218,25 @@ public:
    static std::string HealthJson();
 
 private:
+   bool WifiApiFailed(const char* api, esp_err_t error) {
+      failure_ = std::string(api) + ": " + esp_err_to_name(error);
+      ESP_LOGW(TAG, "%s", failure_.c_str());
+      return false;
+   }
+
    // Ends a connect in progress and waits for its disconnect event, so the
    // next set_config/connect does not find the driver still connecting.
    void StopWifi() {
-      if (!s_wifi_busy) {
-         esp_wifi_disconnect();
-         return;
-      }
+      if (!s_wifi_busy) return;
       xEventGroupClearBits(s_wifi_events, WIFI_DISCONNECTED_BIT);
-      esp_wifi_disconnect();
-      xEventGroupWaitBits(s_wifi_events, WIFI_DISCONNECTED_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
+      if (esp_wifi_disconnect() == ESP_OK) {
+         xEventGroupWaitBits(s_wifi_events, WIFI_DISCONNECTED_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
+      }
       s_wifi_busy = false;
    }
 
    // The disconnect reason and what a scan hears; network names stay out
-   std::string DescribeFailure(const std::string& ssid) {
-      int reason = s_disconnect_reason;
+   std::string DescribeFailure(const std::string& ssid, int reason, bool dhcpTimedOut) {
       char seen[96] = "scan failed";
       wifi_scan_config_t scan = {};
       scan.show_hidden = true;
@@ -243,7 +261,11 @@ private:
          }
       }
       char text[192];
-      snprintf(text, sizeof(text), "reason %d (%s); %s", reason, reason_hint(reason), seen);
+      if (dhcpTimedOut) {
+         snprintf(text, sizeof(text), "associated but DHCP timed out; %s", seen);
+      } else {
+         snprintf(text, sizeof(text), "reason %d (%s); %s", reason, reason_hint(reason), seen);
+      }
       return text;
    }
 
@@ -375,7 +397,6 @@ static void wifi_init() {
    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &wifi_event, nullptr));
    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
    ESP_ERROR_CHECK(esp_wifi_start());
-   esp_wifi_set_ps(WIFI_PS_NONE);  // As the Pico build: no power save, prompt replies
 }
 
 // ── Tasks ───────────────────────────────────────────────────────────────────
